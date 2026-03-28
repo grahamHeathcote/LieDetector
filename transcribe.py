@@ -45,7 +45,7 @@ def pause_score(prev_seg, curr_seg):
 import librosa
 import numpy as np
 
-y, sr = librosa.load("../audio_tests.wav", sr=None)
+y, sr = librosa.load("./audio_tests.wav", sr=None)
 
 def stress_score(y_segment, sr):
     # pitch
@@ -86,38 +86,39 @@ def suspicion_score(stress, hesitation, uncertainty):
     )
 
 
-results = []
+def generate_data(path: str):
+    results = []
 
-for i, seg in enumerate(segments):
-    text = seg["text"]
+    for i, seg in enumerate(segments):
+        text = seg["text"]
 
-    # TEXT FEATURES
-    h_text = hesitation_score(text)
-    u_score = uncertainty_score(text)
+        # TEXT FEATURES
+        h_text = hesitation_score(text)
+        u_score = uncertainty_score(text)
 
-    # PAUSE FEATURE
-    if i > 0:
-        h_pause = pause_score(segments[i-1], seg)
-    else:
-        h_pause = 0
+        # PAUSE FEATURE
+        if i > 0:
+            h_pause = pause_score(segments[i-1], seg)
+        else:
+            h_pause = 0
 
-    hesitation = min(h_text + h_pause, 1.0)
+        hesitation = min(h_text + h_pause, 1.0)
 
-    # AUDIO FEATURES
-    y_seg = get_audio_segment(y, sr, seg["start"], seg["end"])
-    stress = stress_score(y_seg, sr)
+        # AUDIO FEATURES
+        y_seg = get_audio_segment(y, sr, seg["start"], seg["end"])
+        stress = stress_score(y_seg, sr)
 
-    # FINAL
-    suspicion = suspicion_score(stress, hesitation, u_score)
+        # FINAL
+        suspicion = suspicion_score(stress, hesitation, u_score)
 
-    results.append({
-        "start": seg["start"],
-        "end": seg["end"],
-        "text": text,
-        "stress": stress,
-        "hesitation": hesitation,
-        "uncertainty": u_score,
-        "suspicion": suspicion
-    })
+        results.append({
+            "start": seg["start"],
+            "end": seg["end"],
+            "text": text,
+            "stress": stress,
+            "hesitation": hesitation,
+            "uncertainty": u_score,
+            "suspicion": suspicion
+        })
 
-print(results)
+    print(results)
