@@ -11,13 +11,14 @@ import tty
 from transcribe import process_audio_file
 
 from bpm import (
-    create_signal_buffers,
-    update_signal_buffer,
+    create_signal_buffers as create_hr_buffers,
+    update_signal_buffers as update_hr_buffers,
     compute_final_bpm,
     BUFFER_SIZE
 )
 
 from detector import is_lying
+from scipy.signal import butter, lfilter
 
 # -----------------------------
 # AUDIO
@@ -33,10 +34,17 @@ old_settings = termios.tcgetattr(sys.stdin)
 # PARAMETERS
 # -----------------------------
 FPS_SMOOTHING = 0.9
-
 REGIONS = ["forehead", "left_cheek", "right_cheek", "nose_bridge"]
 
-signal_buffers = create_signal_buffers(REGIONS)
+# Heart rate signal buffers
+hr_signal_buffers = create_hr_buffers(REGIONS)
+
+# SpO2 signal buffers
+def create_spo2_buffers(regions):
+    return {r: {"red": deque(maxlen=BUFFER_SIZE), "green": deque(maxlen=BUFFER_SIZE)} for r in regions}
+
+spo2_signal_buffers = create_spo2_buffers(REGIONS)
+
 time_buffer = deque(maxlen=BUFFER_SIZE)
 heart_rate_readings = deque(maxlen=30)
 
@@ -64,12 +72,49 @@ def get_rois(frame, face):
     }
     return rois
 
-def extract_signal(frame, roi):
+def extract_signals(frame, roi):
     x, y, w, h = roi
     patch = frame[y:y+h, x:x+w]
     if patch.size == 0:
+        return None, None
+    red_mean = np.mean(patch[:, :, 2])
+    green_mean = np.mean(patch[:, :, 1])
+    return red_mean, green_mean
+
+# -----------------------------
+# SpO2 ESTIMATION
+# -----------------------------
+def estimate_spo2(red_signal, green_signal):
+    red_signal = np.array(red_signal)
+    green_signal = np.array(green_signal)
+    if len(red_signal) < 2 or len(green_signal) < 2:
         return None
-    return np.mean(patch[:, :, 1])  # green channel
+    red_ac = red_signal - np.mean(red_signal)
+    green_ac = green_signal - np.mean(green_signal)
+    red_ratio = np.std(red_ac) / np.mean(red_signal)
+    green_ratio = np.std(green_ac) / np.mean(green_signal)
+    if green_ratio == 0:
+        return None
+    R = red_ratio / green_ratio
+    spo2 = 110 - 25 * R
+    return np.clip(spo2, 70, 100)
+
+def update_spo2_buffers(signal_buffers, region, red_val, green_val):
+    signal_buffers[region]["red"].append(red_val)
+    signal_buffers[region]["green"].append(green_val)
+
+def compute_final_spo2(signal_buffers, regions):
+    spo2_estimates = []
+    for region in regions:
+        red_signal = signal_buffers[region]["red"]
+        green_signal = signal_buffers[region]["green"]
+        if len(red_signal) == BUFFER_SIZE:
+            spo2 = estimate_spo2(red_signal, green_signal)
+            if spo2 is not None:
+                spo2_estimates.append(spo2)
+    if len(spo2_estimates) == 0:
+        return None
+    return np.mean(spo2_estimates)
 
 # -----------------------------
 # AUDIO CALLBACK
@@ -90,7 +135,6 @@ def key_pressed():
 # -----------------------------
 count = 0
 tty.setcbreak(sys.stdin.fileno())
-
 stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, callback=callback)
 stream.start()
 
@@ -151,9 +195,10 @@ try:
             cv2.rectangle(frame, (x,y), (x+w, y+h), (0,255,0), 2)
 
             for region, roi in rois.items():
-                signal = extract_signal(frame, roi)
-                if signal is not None:
-                    update_signal_buffer(signal_buffers, region, signal)
+                red_signal, green_signal = extract_signals(frame, roi)
+                if red_signal is not None and green_signal is not None:
+                    update_hr_buffers(hr_signal_buffers, region, green_signal)  # heart rate uses green
+                    update_spo2_buffers(spo2_signal_buffers, region, red_signal, green_signal)
                 rx, ry, rw, rh = roi
                 cv2.rectangle(frame, (rx,ry), (rx+rw, ry+rh), (255,0,0), 1)
 
@@ -161,9 +206,10 @@ try:
             break  # only first face
 
         # -----------------------------
-        # HEART RATE COMPUTATION
+        # COMPUTE HR AND SpO2
         # -----------------------------
-        final_bpm = compute_final_bpm(signal_buffers, time_buffer, REGIONS, heart_rate_readings)
+        final_bpm = compute_final_bpm(hr_signal_buffers, time_buffer, REGIONS, heart_rate_readings)
+        final_spo2 = compute_final_spo2(spo2_signal_buffers, REGIONS)
 
         # -----------------------------
         # DISPLAY INFO
@@ -173,8 +219,10 @@ try:
         cv2.putText(frame, f"FPS: {int(fps)}", (30,90), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255,255,255), 2)
         if final_bpm is not None:
             cv2.putText(frame, f"Heart Rate: {int(final_bpm)} BPM", (30,130), cv2.FONT_HERSHEY_SIMPLEX, 1, (0,255,0), 2)
+        if final_spo2 is not None:
+            cv2.putText(frame, f"SpO2: {int(final_spo2)}%", (30,170), cv2.FONT_HERSHEY_SIMPLEX, 1, (0,0,255), 2)
 
-        cv2.imshow("Multi-Region rPPG", frame)
+        cv2.imshow("Multi-Region rPPG + SpO2", frame)
         if cv2.waitKey(1) & 0xFF == ord("q"):
             break
 
