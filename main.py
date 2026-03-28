@@ -8,6 +8,7 @@ import sys
 import select
 import termios
 import tty
+from transcribe import process_audio_file
 
 from bpm import (
     create_signal_buffers,
@@ -15,6 +16,8 @@ from bpm import (
     compute_final_bpm,
     BUFFER_SIZE
 )
+
+from detector import is_lying
 
 # -----------------------------
 # AUDIO
@@ -113,6 +116,13 @@ try:
                     audio = np.concatenate(frames, axis=0)
                     write("recording.wav", SAMPLE_RATE, audio)
                     print("Saved as recording.wav")
+
+                    # call the processing function
+                    audio_result = process_audio_file("recording.wav")
+                    # facial_result = ...
+                    # variability_result = ...
+
+                    # is_lying(audio_result, facial_result, heart_rate_readings, variability_result)
                 else:
                     print("No audio captured.")
             elif key == "q":
