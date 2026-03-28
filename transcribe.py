@@ -5,7 +5,7 @@ import re
 model = whisper.load_model("base")
 
 # Transcribe audio file
-result = model.transcribe("../audio_tests.wav")
+result = model.transcribe("./audio_tests.wav")
 
 segments = result["segments"]
 
