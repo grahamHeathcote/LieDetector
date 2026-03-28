@@ -2,3 +2,11 @@ openai-whisper
 torch
 whisper
 librosa
+keras
+tensorflow
+numpy
+matplotlib
+pandas
+seaborn
+opencv-contrib-python
+scikit-learn
