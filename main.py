@@ -3,6 +3,20 @@ import numpy as np
 from scipy.signal import butter, lfilter
 from collections import deque
 import time
+import sounddevice as sd
+from scipy.io.wavfile import write
+import sys
+import select
+import termios
+import tty
+
+## AUDIO
+SAMPLE_RATE = 44100
+recording = False
+frames = []
+
+# Store terminal settings so we can restore them later
+old_settings = termios.tcgetattr(sys.stdin)
 
 # -----------------------------
 # PARAMETERS
@@ -137,114 +151,175 @@ def extract_signal(frame, roi):
 
     return np.mean(green)
 
+def callback(indata, frame_count, time_info, status):
+    global frames
+    if recording:
+        frames.append(indata.copy())
+
+def key_pressed():
+    """Check if a key was pressed without blocking."""
+    return select.select([sys.stdin], [], [], 0)[0]
+
 # -----------------------------
 # MAIN LOOP
 # -----------------------------
 count = 0
-while True:
+tty.setcbreak(sys.stdin.fileno())
 
-    ret, frame = cap.read()
-    if not ret:
-        break
+stream = sd.InputStream(
+    samplerate=SAMPLE_RATE,
+    channels=1,
+    callback=callback
+)
 
-    current_time = time.time()
+stream.start()
 
-    dt = current_time - last_time
-    last_time = current_time
+print("Press 'a' to start recording")
+print("Press 's' to stop recording and save recording.wav")
+print("Press 'q' to quit")
 
-    if dt > 0:
-        fps = FPS_SMOOTHING * fps + (1-FPS_SMOOTHING) * (1/dt)
+try:
+    while True:
 
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        
+        if key_pressed():
+            key = sys.stdin.read(1)
 
-    faces = face_cascade.detectMultiScale(gray, 1.3, 5)
+            if key == "a" and not recording:
+                frames = []
+                recording = True
+                print("Recording started...")
 
-    bpm_estimates = []
+            elif key == "s" and recording:
+                recording = False
+                print("Recording stopped. Saving file...")
 
-    print(count)
-    count += 1
+                if len(frames) > 0:
+                    audio = np.concatenate(frames, axis=0)
+                    write("recording.wav", SAMPLE_RATE, audio)
+                    print("Saved as recording.wav")
+                else:
+                    print("No audio captured.")
 
-    for face in faces:
+            elif key == "q":
+                print("Exiting...")
+                break
 
-        rois = get_rois(frame, face)
+        ret, frame = cap.read()
+        if not ret:
+            break
 
-        x,y,w,h = face
+        current_time = time.time()
 
-        cv2.rectangle(frame,(x,y),(x+w,y+h),(0,255,0),2)
+        dt = current_time - last_time
+        last_time = current_time
 
-        for region, roi in rois.items():
+        if dt > 0:
+            fps = FPS_SMOOTHING * fps + (1-FPS_SMOOTHING) * (1/dt)
 
-            signal = extract_signal(frame, roi)
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
 
-            if signal is None:
-                continue
+        faces = face_cascade.detectMultiScale(gray, 1.3, 5)
 
-            signal_buffers[region].append(signal)
+        bpm_estimates = []
 
-            rx, ry, rw, rh = roi
+        for face in faces:
 
-            cv2.rectangle(frame,(rx,ry),(rx+rw,ry+rh),(255,0,0),1)
+            rois = get_rois(frame, face)
 
-        time_buffer.append(current_time)
+            x,y,w,h = face
 
-        break
+            cv2.rectangle(frame,(x,y),(x+w,y+h),(0,255,0),2)
 
-    # -----------------------------
-    # HEART RATE COMPUTATION
-    # -----------------------------
-    if len(time_buffer) == BUFFER_SIZE:
+            for region, roi in rois.items():
 
-        duration = time_buffer[-1] - time_buffer[0]
+                signal = extract_signal(frame, roi)
 
-        if duration > 0:
+                if signal is None:
+                    continue
 
-            fs = BUFFER_SIZE / duration
+                signal_buffers[region].append(signal)
 
-            for region in REGIONS:
+                rx, ry, rw, rh = roi
 
-                if len(signal_buffers[region]) == BUFFER_SIZE:
+                cv2.rectangle(frame,(rx,ry),(rx+rw,ry+rh),(255,0,0),1)
 
-                    bpm = estimate_heart_rate(signal_buffers[region], fs)
+            time_buffer.append(current_time)
 
-                    if bpm is not None:
-                        bpm_estimates.append(bpm)
+            break
 
-    # combine results
-    final_bpm = None
+        # -----------------------------
+        # HEART RATE COMPUTATION
+        # -----------------------------
+        if len(time_buffer) == BUFFER_SIZE:
 
-    if len(bpm_estimates) > 0:
-        final_bpm = np.median(bpm_estimates)
-        heart_rate_readings.append(final_bpm)
+            duration = time_buffer[-1] - time_buffer[0]
 
-    # -----------------------------
-    # DISPLAY
-    # -----------------------------
-    if final_bpm is not None:
+            if duration > 0:
 
+                fs = BUFFER_SIZE / duration
+
+                for region in REGIONS:
+
+                    if len(signal_buffers[region]) == BUFFER_SIZE:
+
+                        bpm = estimate_heart_rate(signal_buffers[region], fs)
+
+                        if bpm is not None:
+                            bpm_estimates.append(bpm)
+
+        # combine results
+        final_bpm = None
+
+        if len(bpm_estimates) > 0:
+            buffer_bpms = np.median(bpm_estimates)
+            heart_rate_readings.append(buffer_bpms)
+            final_bpm = np.mean(heart_rate_readings)
+
+        count += 1
         cv2.putText(
-            frame,
-            f"Heart Rate: {int(final_bpm)} BPM",
+            frame, 
+            f"Frame Count: {count}",
             (30,50),
             cv2.FONT_HERSHEY_SIMPLEX,
-            1,
-            (0,255,0),
+            0.7,
+            (255,255,255),
+            2
+        )
+        cv2.putText(
+            frame,
+            f"FPS: {int(fps)}",
+            (30,90),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.7,
+            (255,255,255),
             2
         )
 
-    cv2.putText(
-        frame,
-        f"FPS: {int(fps)}",
-        (30,90),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.7,
-        (255,255,255),
-        2
-    )
+        # -----------------------------
+        # DISPLAY
+        # -----------------------------
+        if final_bpm is not None:
 
-    cv2.imshow("Multi-Region rPPG", frame)
+            cv2.putText(
+                frame,
+                f"Heart Rate: {int(final_bpm)} BPM",
+                (30,130),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                1,
+                (0,255,0),
+                2
+            )
 
-    if cv2.waitKey(1) & 0xFF == ord("q"):
-        break
+        cv2.imshow("Multi-Region rPPG", frame)
+
+        if cv2.waitKey(1) & 0xFF == ord("q"):
+            break
+
+finally:
+    stream.stop()
+    stream.close()
+    termios.tcsetattr(sys.stdin, termios.TCSADRAIN, old_settings)
 
 cap.release()
 cv2.destroyAllWindows()
