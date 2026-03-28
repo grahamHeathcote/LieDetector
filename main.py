@@ -2,13 +2,6 @@ import cv2
 import numpy as np
 from collections import deque
 import time
-import sounddevice as sd
-from scipy.io.wavfile import write
-import sys
-import select
-import termios
-import tty
-from transcribe import process_audio_file
 
 from bpm import (
     create_signal_buffers as create_hr_buffers,
@@ -20,9 +13,6 @@ from spo2 import (
     compute_final_spo2,
     update_spo2_buffers
 )
-
-from detector import is_lying
-from scipy.signal import butter, lfilter
 
 from consts import (
     BUFFER_SIZE,
@@ -36,9 +26,6 @@ from consts import (
 SAMPLE_RATE = 44100
 recording = False
 frames = []
-
-# Store terminal settings
-old_settings = termios.tcgetattr(sys.stdin)
 
 # -----------------------------
 # PARAMETERS
@@ -93,30 +80,9 @@ def extract_signals(frame, roi):
     return red_mean, green_mean
 
 # -----------------------------
-# AUDIO CALLBACK
-# -----------------------------
-def callback(indata, frame_count, time_info, status):
-    global frames
-    if recording:
-        frames.append(indata.copy())
-
-# -----------------------------
-# KEY PRESS CHECK
-# -----------------------------
-def key_pressed():
-    return select.select([sys.stdin], [], [], 0)[0]
-
-# -----------------------------
 # MAIN LOOP
 # -----------------------------
 count = 0
-tty.setcbreak(sys.stdin.fileno())
-stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, callback=callback)
-stream.start()
-
-print("Press 'a' to start recording")
-print("Press 's' to stop recording and save recording.wav")
-print("Press 'q' to quit")
 
 def compute_fft(signal, fps):
 
@@ -136,34 +102,6 @@ def compute_fft(signal, fps):
 
 try:
     while True:
-        # -----------------------------
-        # HANDLE KEY PRESS
-        # -----------------------------
-        if key_pressed():
-            key = sys.stdin.read(1)
-            if key == "a" and not recording:
-                frames = []
-                recording = True
-                print("Recording started...")
-            elif key == "s" and recording:
-                recording = False
-                print("Recording stopped. Saving file...")
-                if frames:
-                    audio = np.concatenate(frames, axis=0)
-                    write("recording.wav", SAMPLE_RATE, audio)
-                    print("Saved as recording.wav")
-
-                    # call the processing function
-                    audio_result = process_audio_file("recording.wav")
-                    # facial_result = ...
-                    # variability_result = ...
-
-                    # is_lying(audio_result, facial_result, heart_rate_readings, variability_result, spo2_readings)
-                else:
-                    print("No audio captured.")
-            elif key == "q":
-                print("Exiting...")
-                break
 
         # -----------------------------
         # VIDEO CAPTURE
@@ -197,7 +135,7 @@ try:
                 cv2.rectangle(frame, (rx,ry), (rx+rw, ry+rh), (255,0,0), 1)
 
             time_buffer.append(current_time)
-            break  # only first face
+            break # only handle one face
 
         # -----------------------------
         # COMPUTE HR AND SpO2
@@ -221,8 +159,5 @@ try:
             break
 
 finally:
-    stream.stop()
-    stream.close()
-    termios.tcsetattr(sys.stdin, termios.TCSADRAIN, old_settings)
     cap.release()
     cv2.destroyAllWindows()
