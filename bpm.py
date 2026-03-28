@@ -1,104 +1,121 @@
 import numpy as np
-from scipy.signal import butter, lfilter
+from scipy.signal import butter, filtfilt, detrend
 from collections import deque
 
-# -----------------------------
-# PARAMETERS
-# -----------------------------
-BUFFER_SIZE = 300
-MIN_HZ = 0.7
-MAX_HZ = 3.0
-
+from consts import (
+    BUFFER_SIZE,
+    MAX_HZ,
+    MIN_HZ
+)
 
 # -----------------------------
-# FILTER
+# BANDPASS FILTER
 # -----------------------------
 def bandpass_filter(data, low, high, fs, order=3):
     nyquist = 0.5 * fs
     low /= nyquist
     high /= nyquist
+
     b, a = butter(order, [low, high], btype="band")
-    return lfilter(b, a, data)
+    return filtfilt(b, a, data)  # zero-phase filtering
+
 
 # -----------------------------
-# SIGNAL EXTRACTION FOR HR + SpO2
+# SIGNAL EXTRACTION (ROI)
 # -----------------------------
 def extract_signals(frame, roi):
     x, y, w, h = roi
     patch = frame[y:y+h, x:x+w]
+
     if patch.size == 0:
         return None, None
+
     red_mean = np.mean(patch[:, :, 2])
     green_mean = np.mean(patch[:, :, 1])
-    return red_mean, green_mean
+
+    detrended_red = detrend(red_mean)
+    detrended_green = detrend(green_mean)
+
+    red_normal = detrended_red / np.linalg.norm(detrended_red) if np.linalg.norm(detrended_red) != 0 else 0
+    green_normal = detrended_green / np.linalg.norm(detrended_green) if np.linalg.norm(detrended_green) != 0 else 0
+
+    return red_normal, green_normal
+
 
 # -----------------------------
-# SpO2 ESTIMATION
+# FFT PEAK INTERPOLATION
+# improves frequency resolution
 # -----------------------------
-def estimate_spo2(red_signal, green_signal):
-    """
-    Estimate SpO2 using the ratio-of-ratios method.
-    red_signal & green_signal: numpy arrays of same length (pulsatile)
-    Returns: approximate SpO2 in %
-    """
-    red_signal = np.array(red_signal)
-    green_signal = np.array(green_signal)
-    if len(red_signal) < 2 or len(green_signal) < 2:
-        return None
+def interpolate_peak(freqs, spectrum, peak_index):
+    if peak_index <= 0 or peak_index >= len(spectrum) - 1:
+        return freqs[peak_index]
 
-    # Remove DC (mean) component
-    red_ac = red_signal - np.mean(red_signal)
-    green_ac = green_signal - np.mean(green_signal)
-    
-    # AC/DC ratio
-    red_ratio = np.std(red_ac) / np.mean(red_signal)
-    green_ratio = np.std(green_ac) / np.mean(green_signal)
+    alpha = spectrum[peak_index - 1]
+    beta = spectrum[peak_index]
+    gamma = spectrum[peak_index + 1]
 
-    # Ratio-of-ratios
-    if green_ratio == 0:
-        return None
-    R = red_ratio / green_ratio
+    denom = alpha - 2 * beta + gamma
+    if denom == 0:
+        return freqs[peak_index]
 
-    # Empirical calibration formula (typical for camera PPG)
-    spo2 = 110 - 25 * R
-    return np.clip(spo2, 70, 100)  # realistic range
+    correction = 0.5 * (alpha - gamma) / denom
+    bin_width = freqs[1] - freqs[0]
 
-# -----------------------------
-# COMPUTE SpO2 OVER REGIONS
-# -----------------------------
-def compute_final_spo2(signal_buffers, regions):
-    spo2_estimates = []
-    for region in regions:
-        red_signal = signal_buffers[region]["red"]
-        green_signal = signal_buffers[region]["green"]
-        if len(red_signal) == BUFFER_SIZE:
-            spo2 = estimate_spo2(red_signal, green_signal)
-            if spo2 is not None:
-                spo2_estimates.append(spo2)
-    if len(spo2_estimates) == 0:
-        return None
-    return np.mean(spo2_estimates)
+    return freqs[peak_index] + correction * bin_width
+
 
 # -----------------------------
 # HEART RATE ESTIMATION
 # -----------------------------
 def estimate_heart_rate(signal, fs):
+
     signal = np.array(signal)
-    signal -= np.mean(signal)
 
-    filtered = bandpass_filter(signal, MIN_HZ, MAX_HZ, fs)
-    fft = np.fft.rfft(filtered)
-    freqs = np.fft.rfftfreq(len(filtered), d=1/fs)
-
-    valid = np.where((freqs >= MIN_HZ) & (freqs <= MAX_HZ))
-    fft = np.abs(fft[valid])
-    freqs = freqs[valid]
-
-    if len(fft) == 0:
+    if len(signal) < 10:
         return None
 
-    peak = np.argmax(fft)
-    return freqs[peak] * 60
+    # remove slow trends
+    signal = detrend(signal)
+
+    # normalize amplitude
+    std = np.std(signal)
+    if std == 0:
+        return None
+    signal = signal / std
+
+    # bandpass filter
+    filtered = bandpass_filter(signal, MIN_HZ, MAX_HZ, fs)
+
+    # windowing (reduces spectral leakage)
+    window = np.hamming(len(filtered))
+    filtered = filtered * window
+
+    # FFT
+    fft = np.fft.rfft(filtered)
+    spectrum = np.abs(fft)
+
+    freqs = np.fft.rfftfreq(len(filtered), d=1/fs)
+
+    # keep valid HR frequencies
+    valid = np.where((freqs >= MIN_HZ) & (freqs <= MAX_HZ))
+
+    if len(valid[0]) == 0:
+        return None
+
+    spectrum = spectrum[valid]
+    freqs = freqs[valid]
+
+    if len(spectrum) == 0:
+        return None
+
+    peak = np.argmax(spectrum)
+
+    peak_freq = interpolate_peak(freqs, spectrum, peak)
+
+    bpm = peak_freq * 60.0
+
+    return bpm
+
 
 # -----------------------------
 # ROI SIGNAL BUFFER MANAGEMENT
@@ -106,29 +123,47 @@ def estimate_heart_rate(signal, fs):
 def update_signal_buffers(signal_buffers, region, green_val):
     signal_buffers[region].append(green_val)
 
+
 def create_signal_buffers(regions):
     return {r: deque(maxlen=BUFFER_SIZE) for r in regions}
 
+
+# -----------------------------
+# FINAL BPM COMPUTATION
+# -----------------------------
 def compute_final_bpm(signal_buffers, time_buffer, regions, heart_rate_readings):
+
     if len(time_buffer) < BUFFER_SIZE:
         return None
 
     duration = time_buffer[-1] - time_buffer[0]
+
     if duration <= 0:
         return None
 
-    fs = BUFFER_SIZE / duration
+    # safer sampling rate estimate
+    fs = (len(time_buffer) - 1) / duration
+
     bpm_estimates = []
 
     for region in regions:
+
         if len(signal_buffers[region]) == BUFFER_SIZE:
+
             bpm = estimate_heart_rate(signal_buffers[region], fs)
+
             if bpm is not None:
                 bpm_estimates.append(bpm)
 
     if len(bpm_estimates) == 0:
         return None
 
-    buffer_bpms = np.median(bpm_estimates)
-    heart_rate_readings.append(buffer_bpms)
-    return np.mean(heart_rate_readings)
+    # combine regions robustly
+    buffer_bpm = np.median(bpm_estimates)
+
+    heart_rate_readings.append(buffer_bpm)
+
+    # smooth output but avoid long lag
+    recent = list(heart_rate_readings)[-5:]
+
+    return float(np.median(recent))
