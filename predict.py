@@ -56,17 +56,42 @@ def predict_emotion(image_path, emotions=['fear', 'surprise', 'sadness', 'happin
     # Get scores (decision function)
     scores = sigmoid_svc.decision_function(cnn_features)[0]
     
-    # Print results
-    print(f"\n{'Emotion':<15} {'Score':<10}")
-    print("-" * 25)
+    # Best prediction
+    best_emotion = emotions[np.argmax(scores)]
+    
+    return scores
+
+def predict_emotion_from_frame(frame, emotions=['fear', 'surprise', 'sadness', 'happiness', 'anger', 'disgust']):
+    """
+    Predicts emotion from a given OpenCV frame (grayscale or color).
+    """
+    # Convert to grayscale if needed
+    if len(frame.shape) == 3 and frame.shape[2] == 3:
+        img = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    else:
+        img = frame.copy()
+    
+    # Resize and normalize
+    img = cv2.resize(img, (48, 48)).astype('float32') / 255.0
+    
+    # Extract LBP features
+    img_lbp = Binarypattern(img)
+    img_lbp_reshaped = img_lbp[np.newaxis, ..., np.newaxis]
+    
+    # CNN feature extraction
+    cnn_features = extract.predict(img_lbp_reshaped, verbose=0)
+    
+    # Get scores using the classifier
+    scores = sigmoid_svc.decision_function(cnn_features)[0]
+    
+    # Display results
     for emotion, score in zip(emotions, scores):
         print(f"{emotion:<15} {score:<10.4f}")
     
-    # Best prediction
+    # Return the top prediction
     best_emotion = emotions[np.argmax(scores)]
-    print(f"\nBest match: {best_emotion}")
     
-    return scores
+    return best_emotion
 
 if __name__ == "__main__":
     predict_emotion('thumb.jpg')

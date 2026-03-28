@@ -14,6 +14,10 @@ from spo2 import (
     update_spo2_buffers
 )
 
+from predict import (
+    predict_emotion_from_frame
+)
+
 from consts import (
     BUFFER_SIZE,
     MAX_HZ,
@@ -294,6 +298,10 @@ try:
 
                 text_y -= 20
 
+            # Pick the face out the frame
+            face_clip = frame[y:y+h, x:x+w]
+            emotion = predict_emotion_from_frame(face_clip)
+
             if final_spo2 is not None:
 
                 cv2.putText(
@@ -303,6 +311,16 @@ try:
                     cv2.FONT_HERSHEY_SIMPLEX,
                     0.6,
                     (0,0,255),
+                    2
+                )
+
+                cv2.putText(
+                    frame,
+                    f"Emotion: {emotion}",
+                    (x, y + h + 60),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.7,
+                    (255, 255, 0),
                     2
                 )
 
