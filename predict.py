@@ -69,4 +69,4 @@ def predict_emotion(image_path, emotions=['fear', 'surprise', 'sadness', 'happin
     return scores
 
 if __name__ == "__main__":
-    predict_emotion('happy.jpg')
+    predict_emotion('thumb.jpg')
